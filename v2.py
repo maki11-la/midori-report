@@ -26,6 +26,8 @@ SECTION_PATTERNS = [
     ("news", r"材料の読み方|材料の見方|ニュースの読み方|材料"),
     ("assets", r"5\s*資産(?:の現在地)?|資産の現在地|現在地"),
     ("points", r"(?:今日の)?要点"),
+    ("summary", r"(?:今日の)?ひとこと要約|ひとこと"),
+    ("current", r"今日の時事.*|時事・社会情勢.*"),
     ("schedule", r"次の予定|今後3\s*日|3\s*日以内|直近の予定|予定"),
 ]
 CORE = ("points", "assets", "news", "levels", "schedule", "calendar")
@@ -43,6 +45,9 @@ def _classify(title: str):
         if re.match(r"^(?:" + pat + r")(?:\s*[（(][^)）]*[)）])?\s*(?:[:：].*)?$", t) or \
            re.match(r"^(?:" + pat + r")(?=[\s（(:：]|$)", t):
             return key, t
+    # 「前回の答え合わせと注目する価格の節目」のように前置きが付く見出し
+    if re.search(r"価格の節目|注目する価格", t):
+        return "levels", t
     return None, t
 
 
@@ -428,6 +433,16 @@ def _blank_subjects(cl: str) -> str:
 
 def parse_levels(lines: list[str], assets: list[dict]):
     items = logical_items(lines)
+    # 「前回の答え合わせ」の行は節目のはしごに混ぜず、上に振り返りとして出す
+    review = []
+    kept = []
+    for it in items:
+        t0 = strip_md(it).lstrip("-・ ").strip()
+        if re.match(r"^(?:節目の答え合わせ|シナリオ条件の達成状況|時事のその後|前回の答え合わせ|答え合わせ)", t0):
+            review.append(it.replace("\n", " "))
+        else:
+            kept.append(it)
+    items = kept
     groups: dict[tuple, dict] = {}
     order = []
     other = []
@@ -490,7 +505,7 @@ def parse_levels(lines: list[str], assets: list[dict]):
             g["current"] = {"text": a["value"], "num": a["num"]}
         if g["asset"] == "":
             g["asset"] = ""
-    return {"groups": [groups[k] for k in order], "other": other}
+    return {"groups": [groups[k] for k in order], "other": other, "review": review}
 
 
 # ---------------------------------------------------------------- 予定
@@ -580,6 +595,9 @@ def parse(markdown: str):
     rec_level = None  # 認識した見出しが # 形式なら、その段数
     for ln in lines:
         h = parse_heading(ln)
+        # 番号付き太字の未知の見出しは「その他」の区切りにする(前の節に混ぜない)
+        if h and not h[0] and h[4] and re.match(r"^(?:#{1,6}\s*)?(?:\*\*)?\s*\d{1,2}\s*[.．)）、]", ln.strip()):
+            h = ("other",) + tuple(h[1:])
         if h and h[0]:
             key, title, rest, hashes, bold = h
             if hashes and (rec_level is None or hashes < rec_level):

@@ -563,6 +563,9 @@ html[data-theme="dark"] { --t-ok: #8fbaf5; --t-ok-bg: #1b2a40; --t-obs: #e0b44f;
 .v2s { margin: 0 0 18px; }
 .v2-h { display: flex; align-items: center; gap: 8px; font-size: .95rem; font-weight: 800; margin: 0 0 8px; letter-spacing: .01em; line-height: 1.4; }
 .v2-n { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 800; }
+.v2-summary { margin: 0 0 16px; padding: 12px 14px; border-left: 4px solid var(--accent, #3b82f6); background: var(--surface-2, rgba(127,127,127,.08)); border-radius: 10px; }
+.v2-summary .sum-body { font-size: 15px; line-height: 1.75; }
+.v2-summary .sum-body p { margin: 0; }
 .v2-pre { margin: 0 0 14px; color: var(--text-dim); font-size: 14px; line-height: 1.7; }
 .v2-points { background: var(--concl-bg); border: 1px solid var(--concl-border); border-radius: var(--radius); padding: 13px 16px 14px; }
 .pts { list-style: none; counter-reset: pt; margin: 0; padding: 0; }
@@ -626,6 +629,9 @@ html[data-theme="dark"] .pts li::before { color: #102116; }
 .lv-now .lv-price { color: var(--text); }
 .lv-tag { font-size: 12px; font-weight: 700; color: var(--accent); }
 .lv-why { margin: 6px 0 0 24px; font-size: 12px; color: var(--text-dim); line-height: 1.5; }
+.lv-review { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 14px; line-height: 1.7; }
+.lv-review-h { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
+.lv-review ul { margin: 0; padding-left: 1.2em; }
 .lv-other { margin: 8px 0 0; padding-left: 1.2em; font-size: 14px; }
 .agenda { display: flex; flex-direction: column; gap: 8px; }
 .ag-day { display: flex; gap: 10px; align-items: flex-start; }
@@ -1229,7 +1235,9 @@ function renderLadder(g) {
 
 function renderLevels(lv, md) {
   if (!lv || !lv.groups.length) return "<div class=\"article\">" + renderMarkdown(md) + "</div>";
-  let html = "<div class=\"ladders\">" + lv.groups.map(renderLadder).join("") + "</div>";
+  let html = "";
+  if (lv.review && lv.review.length) html += "<div class=\"lv-review\"><div class=\"lv-review-h\">前回の答え合わせ</div><ul>" + lv.review.map(function (o) { return "<li>" + imd(o) + "</li>"; }).join("") + "</ul></div>";
+  html += "<div class=\"ladders\">" + lv.groups.map(renderLadder).join("") + "</div>";
   if (lv.other && lv.other.length) html += "<ul class=\"lv-other\">" + lv.other.map(function (o) { return "<li>" + imd(o) + "</li>"; }).join("") + "</ul>";
   return html;
 }
@@ -1307,6 +1315,9 @@ function renderV2(r) {
   let html = "<div class=\"report-head\"><div class=\"report-kicker\">" + d.long + "　" + escapeHtml(r.type) + "</div><h1>" + inlineFormat(r.title) + "</h1></div>";
   const pre = stripLeadingTitle(v.preamble || "", r.title).trim();
   if (pre) html += "<div class=\"article v2-pre\">" + renderMarkdown(pre) + "</div>";
+  if (by.summary) {
+    html += "<section class=\"v2s v2-summary\" aria-label=\"今日のひとこと要約\"><div class=\"label\">今日のひとこと要約</div><div class=\"sum-body\">" + renderMarkdown(by.summary.md) + "</div></section>";
+  }
   if (by.points) {
     html += "<section class=\"v2s v2-points\" aria-label=\"今日の要点\"><div class=\"label\">" + (weekly ? "今週の要点" : "今日の要点") + "</div><ol class=\"pts\">" +
       by.points.lines.map(function (l) { return "<li>" + imd(l) + "</li>"; }).join("") + "</ol></section>";
@@ -1315,8 +1326,10 @@ function renderV2(r) {
     html += v2Block(2, "5資産の現在地", "<div class=\"assets\">" + by.assets.assets.map(assetCard).join("") + "</div>");
   }
   if (by.news) html += v2Block(3, "材料の読み方", renderNews(by.news.news));
-  if (by.levels) html += v2Block(4, "注目する価格の節目", renderLevels(by.levels.levels, by.levels.md));
-  if (by.schedule) html += v2Block(5, "次の予定", renderAgenda(by.schedule.schedule, by.schedule.md));
+  let no = 4;
+  if (by.current) html += v2Block(no++, by.current.title || "今日の時事・社会情勢", "<div class=\"article\">" + renderMarkdown(by.current.md) + "</div>");
+  if (by.levels) html += v2Block(no++, by.levels.title && /答え合わせ/.test(by.levels.title) ? by.levels.title : "注目する価格の節目", renderLevels(by.levels.levels, by.levels.md));
+  if (by.schedule) html += v2Block(no++, "次の予定", renderAgenda(by.schedule.schedule, by.schedule.md));
   if (by.calendar) {
     html += "<p class=\"calnote\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"4\" y=\"5\" width=\"16\" height=\"15\" rx=\"2\"/><path d=\"M4 10h16M9 3v4M15 3v4\"/></svg><span><b>カレンダー</b>" + imd(by.calendar.text || "") + "</span></p>";
   }
