@@ -844,6 +844,10 @@ function splitSentences(text) {
 
 // 長い箇条書きは、見出し語を1行目に、文ごとに改行して読みやすくする(文面は変えない)
 function renderItem(raw) {
+  if (raw && typeof raw === "object") {
+    const base = renderItem(raw.text);
+    return base.replace(/<\/li>$/, "<ul class=\"sub\">" + raw.sub.map(function (x) { return "<li>" + inlineFormat(x) + "</li>"; }).join("") + "</ul></li>");
+  }
   const m = /^\*\*([^*]+?[:：])\*\*\s*([\s\S]*)$/.exec(raw);
   const lead = m ? m[1] : "";
   const rest = m ? m[2] : raw;
@@ -883,6 +887,14 @@ function renderMarkdown(md) {
       continue;
     }
     if (/^---+$/.test(line.trim()) || /^\*\*\*+$/.test(line.trim())) { flush(); out.push("<hr>"); continue; }
+    const sub = /^\s{2,}[-*]\s+(.*)$/.exec(line);
+    if (sub && list && list.items.length) {
+      flushPara();
+      const last = list.items[list.items.length - 1];
+      if (typeof last === "string") list.items[list.items.length - 1] = { text: last, sub: [sub[1]] };
+      else last.sub.push(sub[1]);
+      continue;
+    }
     const ul = /^[-*]\s+(.*)$/.exec(line);
     if (ul) {
       flushPara();
@@ -1328,7 +1340,8 @@ function renderV2(r) {
   if (by.news) html += v2Block(3, "材料の読み方", renderNews(by.news.news));
   let no = 4;
   if (by.current) html += v2Block(no++, by.current.title || "今日の時事・社会情勢", "<div class=\"article\">" + renderMarkdown(by.current.md) + "</div>");
-  if (by.levels) html += v2Block(no++, by.levels.title && /答え合わせ/.test(by.levels.title) ? by.levels.title : "注目する価格の節目", renderLevels(by.levels.levels, by.levels.md));
+  if (by.review) html += v2Block(no++, "前回の答え合わせ", "<div class=\"article lv-review-sec\">" + renderMarkdown(by.review.md) + "</div>");
+  if (by.levels) html += v2Block(no++, by.levels.title && /答え合わせ/.test(by.levels.title) ? by.levels.title : (by.levels.title && /注目の節目/.test(by.levels.title) ? "次の注目の節目" : "注目する価格の節目"), renderLevels(by.levels.levels, by.levels.md));
   if (by.schedule) html += v2Block(no++, "次の予定", renderAgenda(by.schedule.schedule, by.schedule.md));
   if (by.calendar) {
     html += "<p class=\"calnote\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"4\" y=\"5\" width=\"16\" height=\"15\" rx=\"2\"/><path d=\"M4 10h16M9 3v4M15 3v4\"/></svg><span><b>カレンダー</b>" + imd(by.calendar.text || "") + "</span></p>";
