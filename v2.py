@@ -599,6 +599,9 @@ def parse(markdown: str):
         # 番号付き太字の未知の見出しは「その他」の区切りにする(前の節に混ぜない)
         if h and not h[0] and h[4] and re.match(r"^(?:#{1,6}\s*)?(?:\*\*)?\s*\d{1,2}\s*[.．)）、]", ln.strip()):
             h = ("other",) + tuple(h[1:])
+        # 装飾なしの行(例: 本文の「カレンダー変更なし」)は、すでに同じ節が始まっていれば本文として扱う
+        if h and h[0] and not h[3] and not h[4] and cur is not None and any(x["key"] == h[0] for x in sections):
+            h = None
         if h and h[0]:
             key, title, rest, hashes, bold = h
             if hashes and (rec_level is None or hashes < rec_level):
