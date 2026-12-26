@@ -573,6 +573,17 @@ html[data-theme="dark"] { --t-ok: #8fbaf5; --t-ok-bg: #1b2a40; --t-obs: #e0b44f;
 .pts li + li { border-top: 1px dashed var(--concl-border); }
 .pts li::before { content: counter(pt); position: absolute; left: 0; top: 8px; width: 21px; height: 21px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 800; display: grid; place-items: center; line-height: 1; }
 html[data-theme="dark"] .pts li::before { color: #102116; }
+
+.cmp-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.cmp { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 12.5px; table-layout: fixed; }
+.cmp th:first-child { width: 30%; }
+.cmp th, .cmp td { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: right; vertical-align: top; }
+.cmp thead th { font-size: 11.5px; color: var(--text-dim); font-weight: 700; white-space: nowrap; }
+.cmp tbody th { text-align: left; font-weight: 700; white-space: nowrap; }
+.cmp-val { display: block; font-weight: 800; white-space: nowrap; font-size: 13.5px; color: var(--text); }
+.cmp-chg span { display: inline-block; }
+.cmp-chg { font-weight: 700; white-space: nowrap; }
+.cmp-notes { margin-top: 8px; font-size: 12.5px; color: var(--text-dim); }
 .assets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .asset { min-width: 0; padding: 8px 12px 9px; background: var(--bg-elev); border: 1px solid var(--line); border-top: 3px solid var(--line); border-radius: 12px; }
 .asset.first { grid-column: 1 / -1; }
@@ -1213,6 +1224,36 @@ function assetCard(a, i) {
     "<div class=\"a-note\">" + esc(a.note || "") + "</div></div>";
 }
 
+function chgCell(text, dir) {
+  if (!text) return "<td class=\"cmp-chg\"></td>";
+  const cls = dir === "up" ? "num-up" : dir === "dn" ? "num-down" : "";
+  const arrow = dir === "up" ? "▲" : dir === "dn" ? "▼" : "";
+  return "<td class=\"cmp-chg\"><span class=\"" + cls + "\">" + (arrow ? arrow + " " : "") + esc(text) + "</span></td>";
+}
+
+function dayDir(text) {
+  const m = String(text || "").match(/[（(]\s*([+＋\-−－▲])/);
+  const sg = m ? m[1] : String(text || "").trim().charAt(0);
+  if (/[+＋]/.test(sg)) return "up";
+  if (/[\-−－▲]/.test(sg)) return "dn";
+  return "flat";
+}
+
+function renderAssetCompare(rows) {
+  return "<div class=\"cmp-wrap\"><table class=\"cmp\"><thead><tr><th>資産</th><th>前日比</th><th>週間騰落</th></tr></thead><tbody>" +
+    rows.map(function (a) {
+      const day = a.day || a.change || "";
+      return "<tr><th scope=\"row\">" + esc(a.label) + "<small class=\"cmp-val\">" + esc(a.unknown ? "不明" : (a.value || "不明")) + "</small></th>" +
+        chgCell(day, a.day ? dayDir(a.day) : a.dir) + chgCell(a.week || "", a.weekDir || "flat") + "</tr>";
+    }).join("") + "</tbody></table></div>";
+}
+
+function assetNotes(md) {
+  const lines = String(md || "").split("\n").filter(function (l) { return l.trim() && !l.trim().startsWith("|"); });
+  if (!lines.length) return "";
+  return "<div class=\"article cmp-notes\">" + renderMarkdown(lines.join("\n")) + "</div>";
+}
+
 function renderNews(n) {
   if (!n || n.none || !n.items.length) {
     return "<p class=\"muted-line\">" + esc((n && n.noneText) || "新規材料なし") + "</p>";
@@ -1335,7 +1376,12 @@ function renderV2(r) {
       by.points.lines.map(function (l) { return "<li>" + imd(l) + "</li>"; }).join("") + "</ol></section>";
   }
   if (by.assets) {
-    html += v2Block(2, "5資産の現在地", "<div class=\"assets\">" + by.assets.assets.map(assetCard).join("") + "</div>");
+    const hasWeek = by.assets.assets.some(function (a) { return a.week; });
+    if (hasWeek) {
+      html += v2Block(2, "5資産の現在地と週間騰落", renderAssetCompare(by.assets.assets) + assetNotes(by.assets.md));
+    } else {
+      html += v2Block(2, "5資産の現在地", "<div class=\"assets\">" + by.assets.assets.map(assetCard).join("") + "</div>");
+    }
   }
   if (by.news) html += v2Block(3, "材料の読み方", renderNews(by.news.news));
   let no = 4;

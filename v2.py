@@ -49,6 +49,9 @@ def _classify(title: str):
     # 「前回の答え合わせと注目する価格の節目」のように前置きが付く見出し
     if re.search(r"価格の節目|注目する価格", t):
         return "levels", t
+    # 「5資産の現在地と週間騰落」(12/26〜の土曜) のように後ろに語が続く見出し
+    if re.match(r"^(?:5\s*資産|資産の現在地)", t):
+        return "assets", t
     return None, t
 
 
@@ -246,10 +249,12 @@ def parse_assets(lines: list[str], source: str):
     items = logical_items(lines)
     rows: dict[str, dict] = {}
     used: set[int] = set()
+    header = None
     for idx, it in enumerate(items):
         cells = _table_cells(it)
         if cells is not None:
             if is_table_header(cells):
+                header = [strip_md(c) for c in cells]
                 continue
             label, rest = cells[0], " ".join(cells[1:])
             text = strip_md(label) + " " + strip_md(rest)
@@ -268,7 +273,26 @@ def parse_assets(lines: list[str], source: str):
             rest = strip_md(rest)
         if name in rows:
             continue
-        rows[name] = _row_from_text(name, rest, source)
+        row = _row_from_text(name, rest, source)
+        # 週間騰落の列があれば、前日比とは別に持たせる(土曜の「5資産の現在地と週間騰落」)
+        if cells is not None and header:
+            wi = next((i for i, h in enumerate(header) if "週間" in h), None)
+            di = next((i for i, h in enumerate(header) if "前日比" in h), None)
+            if wi is not None and wi < len(cells):
+                wk = strip_md(cells[wi]).strip()
+                row["week"] = wk
+                pm = PCT_SIGNED.search(wk)
+                sg = _norm_sign(pm.group(1)) if pm else ("-" if wk.startswith(("-", "−", "－")) else "+")
+                row["weekDir"] = "flat" if not re.search(r"\d", wk) else ("dn" if sg == "-" else "up")
+            if di is not None and di < len(cells):
+                dv = strip_md(cells[di]).strip()
+                row["day"] = dv
+                pm = PCT_SIGNED.search(dv)
+                if pm:
+                    sg = _norm_sign(pm.group(1))
+                    row["change"] = f"{sg}{pm.group(2)}%"
+                    row["dir"] = "dn" if sg == "-" else "up"
+        rows[name] = row
         used.add(idx)
     out = []
     for name, _ in ASSETS:
@@ -376,7 +400,7 @@ def parse_news(lines: list[str]):
         # 見出し的な行 = 新しい材料
         is_head = bool(re.match(r"^#{2,6}\s", ln.strip())) or bool(re.match(r"^\*\*[^*]+\*\*\s*[:：]?\s*$", txt)) \
             or (not indented and (_BULLET.match(ln) is not None) and cur is None) \
-            or (not indented and _BULLET.match(ln) is not None and re.match(r"^(?:\d{1,2}[.．)）]|[①-⑩])\s", ln.strip()) is not None) \
+            or (not indented and _BULLET.match(ln) is not None and (re.match(r"^(?:\d{1,2}[.．)）]|[①-⑩])\s", ln.strip()) is not None or re.match(r"^(?:\d{1,2}[.．)）]|[①-⑩])\s", txt) is not None)) \
             or (not indented and bool(TAG_RE.search(plain)) and target in (None, "body", "bull", "bear") and not (cur and not cur["bull"] and not cur["bear"] and not cur["body"]))
         if is_head and not (indented and cur is not None):
             t = re.sub(r"^#{2,6}\s*", "", txt)
