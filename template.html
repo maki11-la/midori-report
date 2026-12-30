@@ -649,6 +649,12 @@ html[data-theme="dark"] .pts li::before { color: #102116; }
 .ag-date { flex: 0 0 auto; width: 64px; min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 12px; background: var(--accent-soft); color: var(--accent); line-height: 1.2; padding: 4px 0; }
 .ag-date b { font-size: 1.02rem; font-variant-numeric: tabular-nums; }
 .ag-date i { font-style: normal; font-size: 11.5px; font-weight: 700; }
+.ag-date.ag-range { padding: 6px 0; gap: 2px; text-align: center; }
+.ag-part { display: flex; flex-direction: column; align-items: center; }
+.ag-to { font-size: 12px; line-height: 1; }
+.lv-lead { display: block; font-size: 12px; font-weight: 700; color: var(--text-dim); }
+.lv-notes { margin: 8px 0 0 24px; padding-left: 1.1em; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.lv-notes li + li { margin-top: 3px; }
 .ag-date.none { background: var(--bg); color: var(--text-dim); }
 .ag-ev { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-width: 0; }
 .ag-ev li { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; min-height: 36px; font-size: 14.5px; line-height: 1.55; }
@@ -1278,12 +1284,13 @@ function renderLadder(g) {
     if (cur && !placed && r.num < cur.num) { rows.push(nowRow); placed = true; }
     const arrow = r.dir === "up" ? "▲" : "▼";
     rows.push("<li class=\"lv-rung " + r.dir + "\"><span class=\"lv-price\">" + esc(r.price) + "</span>" +
-      "<span class=\"lv-chip\"><b aria-hidden=\"true\">" + arrow + "</b> " + esc(r.text) + "</span></li>");
+      "<span class=\"lv-chip\">" + (r.lead ? "<span class=\"lv-lead\">" + esc(r.lead) + "</span>" : "") + "<b aria-hidden=\"true\">" + arrow + "</b> " + esc(r.text) + "</span></li>");
   });
   if (cur && !placed) rows.push(nowRow);
   const why = (g.rungs.find(function (r) { return r.why; }) || {}).why;
   return "<div class=\"ladder\"><div class=\"lv-head\">" + esc(g.subject || "価格の節目") + "</div><ol class=\"lv-list\">" + rows.join("") + "</ol>" +
-    (why ? "<div class=\"lv-why\">" + esc(why) + "</div>" : "") + "</div>";
+    (why ? "<div class=\"lv-why\">" + esc(why) + "</div>" : "") +
+    (g.notes && g.notes.length ? "<ul class=\"lv-notes\">" + g.notes.map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul>" : "") + "</div>";
 }
 
 function renderLevels(lv, md) {
@@ -1300,13 +1307,15 @@ function renderAgenda(sc, md) {
   if (sc.none) return "<p class=\"muted-line\">" + esc(md ? plainText(renderMarkdown(md)) || "予定なし" : "予定なし") + "</p>";
   const days = [];
   sc.items.forEach(function (it) {
-    const key = it.date ? it.date + "|" + it.dow : "";
+    const key = it.date ? it.date + "|" + it.dow + (it.endDate ? "|" + it.endDate + "|" + (it.endDow || "") : "") : "";
     let day = days.length ? days[days.length - 1] : null;
-    if (!day || day.key !== key || !key) { day = { key: key, date: it.date, dow: it.dow, ev: [] }; days.push(day); }
+    if (!day || day.key !== key || !key) { day = { key: key, date: it.date, dow: it.dow, endDate: it.endDate || "", endDow: it.endDow || "", ev: [] }; days.push(day); }
     day.ev.push(it);
   });
   return "<div class=\"agenda\">" + days.map(function (d) {
-    const chip = d.date ? "<span class=\"ag-date\"><b>" + esc(d.date) + "</b>" + (d.dow ? "<i>" + esc(d.dow) + "</i>" : "") + "</span>" : "<span class=\"ag-date none\"><b>–</b></span>";
+    const chip = d.date && d.endDate
+      ? "<span class=\"ag-date ag-range\"><span class=\"ag-part\"><b>" + esc(d.date) + "</b>" + (d.dow ? "<i>" + esc(d.dow) + "</i>" : "") + "</span><span class=\"ag-to\">〜</span><span class=\"ag-part\"><b>" + esc(d.endDate) + "</b>" + (d.endDow ? "<i>" + esc(d.endDow) + "</i>" : "") + "</span></span>"
+      : d.date ? "<span class=\"ag-date\"><b>" + esc(d.date) + "</b>" + (d.dow ? "<i>" + esc(d.dow) + "</i>" : "") + "</span>" : "<span class=\"ag-date none\"><b>–</b></span>";
     return "<div class=\"ag-day\">" + chip + "<ul class=\"ag-ev\">" + d.ev.map(function (e) {
       return "<li>" + (e.time ? "<span class=\"ag-time\">" + esc(e.time) + "</span>" : "") + "<span class=\"ag-title\">" + imd(e.title) + "</span></li>";
     }).join("") + "</ul></div>";

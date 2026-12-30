@@ -456,6 +456,281 @@ def _blank_subjects(cl: str) -> str:
     return out
 
 
+_LEVEL_SPLIT = re.compile(r"(?<!\d),(?!\d{3})|[、。;；／]|(?<=\d),(?!\d)")
+
+
+def _level_clauses(text: str):
+    """括弧内では区切らず、区切り記号も残して元の文を復元できるようにする。"""
+    opens = "（(【[「『"
+    closes = "）)】]」』"
+
+    def split(protect: bool):
+        out = []
+        depth = 0
+        start = 0
+        matches = {m.start(): m for m in _LEVEL_SPLIT.finditer(text)}
+        for i, ch in enumerate(text):
+            if protect and ch in opens:
+                depth += 1
+            elif protect and ch in closes:
+                depth = max(0, depth - 1)
+            if i in matches and depth == 0:
+                part = text[start:i].strip()
+                if part:
+                    out.append({"text": part, "sep": ch})
+                elif out:
+                    out[-1]["sep"] = ch
+                start = i + 1
+        part = text[start:].strip()
+        if part:
+            out.append({"text": part, "sep": ""})
+        return out
+
+    depth = 0
+    balanced = True
+    for ch in text:
+        if ch in opens:
+            depth += 1
+        elif ch in closes:
+            depth -= 1
+            if depth < 0:
+                balanced = False
+    if depth:
+        balanced = False
+    return split(balanced)
+
+
+def _split_top(text: str, seps: str):
+    """最上位の区切りだけで分割する。"""
+    out, depth, start = [], 0, 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in "（(【[「『":
+            depth += 1
+        elif ch in "）)】]」』":
+            depth = max(0, depth - 1)
+        hit = None
+        if depth == 0:
+            for sep in seps.split("|"):
+                if text.startswith(sep, i):
+                    hit = sep
+                    break
+        if hit:
+            out.append(text[start:i].strip())
+            i += len(hit)
+            start = i
+        else:
+            i += 1
+    out.append(text[start:].strip())
+    return out
+
+
+def _outside_level_brackets(text: str) -> str:
+    out = []
+    depth = 0
+    for ch in text:
+        if ch in "（(【[「『":
+            depth += 1
+            out.append(" ")
+        elif ch in "）)】]」』":
+            depth = max(0, depth - 1)
+            out.append(" ")
+        else:
+            out.append(" " if depth else ch)
+    return "".join(out)
+
+
+def _norm_unit(pm) -> str:
+    unit = pm.group(3) or ""
+    pre = pm.group(1) or ""
+    return "円" if unit == "円" else ("ドル" if (unit in ("ドル", "USD", "$") or pre) else unit)
+
+
+_SEC_PRICE = re.compile(
+    r"(?P<desc>"
+    r"(?:(?:\d{1,2}/\d{1,2}|\d{1,2}月\d{1,2}日|\d{1,2}日|今日|本日|昨日|前日|今週|前週|直近|金曜|月曜)の?"
+    r"(?:日足|終値|寄)?(?:安値|高値|終値|始値)?の?)"
+    r"|(?:\d+日(?:移動平均|線)の?)"
+    r"|(?:金曜の大阪夜間終値)?"
+    r")?(?P<approx>約)?"
+    r"(?P<price>(?:\$|US\$)?(?:" + NUM + r")(?:円|ドル|USD|ポイント|pt)?)"
+    r"(?P<after>の大台|前後|近辺)?"
+    r"(?P<paren>(?:[（(](?:[^（()）]|[（(][^（()）]*[)）])*[)）])?)"
+)
+
+_SEC_PREFIXES = [
+    (r"(?:さらに|そのさらに)?その下(?:の目安|値)?は", "dn"),
+    (r"(?:さらに|その)?下値(?:の)?(?:目安|メド|めど)は", "dn"),
+    (r"さらに下は", "dn"),
+    (r"下は", "dn"),
+    (r"下値は", "dn"),
+    (r"(?:さらに|そのさらに)?その上(?:の目安)?は", "up"),
+    (r"(?:さらに|その)?上値(?:の)?(?:目安|メド|めど)は", "up"),
+    (r"さらに上は", "up"),
+    (r"上は", "up"),
+    (r"上値は", "up"),
+    (r"その先の上値(?:の)?(?:目安|メド)は", "up"),
+    (r"その先の下値(?:の)?(?:目安|メド)は", "dn"),
+    (r"その先(?:の目安)?は", "inherit"),
+    (r"次(?:の目安)?は", "inherit"),
+    (r"さらに", "inherit"),
+]
+
+_SEC_SUFFIXES = [
+    (r"(?:が|は|を)(?:次の)?上値(?:の)?(?:目安|メド|めど|確認点)(?:となる|になる)?", "up"),
+    (r"(?:が|は|を)(?:次の)?下(?:値)?(?:の)?(?:目安|メド|めど|確認点)(?:となる|になる)?", "dn"),
+    (r"に定着すれば上値追い", "up"),
+    (r"(?:が|は)次の(?:目安|メド|めど|確認点|節目)(?:となる|になる)?", "inherit"),
+    (r"(?:が|は)(?:目安|メド|めど)", "inherit"),
+]
+
+
+def _secondary_levels(clause: str, inherited: str):
+    """方向が明確な副次的な価格だけを返す。解釈できなければ None。"""
+    s = clause.strip()
+    tag = ""
+    tm = re.search(r"(【[^【】]*】)$", s)
+    if tm:
+        tag = tm.group(1)
+        s = s[:tm.start()].strip()
+
+    direction = None
+    explicit = False
+    prefix = ""
+    for pat, dr in _SEC_PREFIXES:
+        m = re.match(pat, s)
+        if m:
+            prefix = m.group(0)
+            s = s[m.end():].strip()
+            direction = inherited if dr == "inherit" else dr
+            explicit = dr != "inherit"
+            break
+
+    s = re.sub(r"(?:で|であり)$", "", s).strip()
+
+    suffix_dir = None
+    suffix = ""
+    # 長い語尾を優先し、価格列全体に一致する語尾を探す
+    candidates = []
+    for pat, dr in _SEC_SUFFIXES:
+        for m in re.finditer(r"(?:" + pat + r")$", s):
+            candidates.append((m.start(), m.end(), dr))
+    if candidates:
+        candidates.sort(key=lambda x: x[0])
+        a, b, dr = candidates[0]
+        suffix = s[a:b]
+        s = s[:a].strip()
+        suffix_dir = inherited if dr == "inherit" else dr
+        if direction and suffix_dir and direction != suffix_dir:
+            return None
+        if dr != "inherit":
+            direction = dr
+            explicit = True
+        elif not direction:
+            direction = suffix_dir
+
+    if not prefix and not suffix:
+        return None
+    if direction not in ("up", "dn"):
+        return None
+
+    parsed = _secondary_prices(s)
+    if not parsed:
+        return None
+
+    if direction == "dn":
+        label = "次の下値の目安"
+    else:
+        label = "次の上値の目安"
+    if suffix in ("に定着すれば上値追い",):
+        label = "定着すれば上値追い"
+    out = []
+    for p in parsed:
+        detail = ""
+        if p["desc"]:
+            detail = p["desc"].removesuffix("の")
+        paren = p["paren"]
+        if paren:
+            inner = paren[1:-1].strip()
+            detail = (detail.rstrip("の") + "・" + inner) if detail else inner
+        if p["after"]:
+            detail = (detail + p["after"]) if p["after"] != "の大台" else (detail + ("・" if detail else "") + "大台")
+        text = f"{label}({detail})" if detail else label
+        if tag:
+            text += tag
+        out.append({**p, "dir": direction, "text": text})
+    return out
+
+
+def _secondary_prices(s: str):
+    parts = _split_top(s, "と|や|および|及び|・|、")
+    # 「、」区切りの並列は呼び出し側でまとめる
+    out = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            return None
+        m = _SEC_PRICE.fullmatch(part)
+        if not m:
+            return None
+        desc = m.group("desc") or ""
+        # 日付だけの接頭辞は価格の説明として曖昧なので採用しない
+        if desc and not re.search(r"安値|高値|終値|始値|移動平均|日線", desc):
+            return None
+        pm = PRICE.fullmatch(m.group("price"))
+        if not pm:
+            return None
+        num = pm.group(2)
+        digits = re.sub(r"\D", "", num)
+        if "," not in num and "." not in num and len(digits) < 3:
+            return None
+        pre = pm.group(1) or ""
+        shown = ("$" if pre else "") + num + (pm.group(3) or "")
+        out.append({
+            "price": shown,
+            "shown": shown,
+            "num": float(num.replace(",", "")),
+            "unit": _norm_unit(pm),
+            "desc": desc,
+            "approx": m.group("approx") or "",
+            "after": m.group("after") or "",
+            "paren": m.group("paren") or "",
+        })
+    return out
+
+
+def _direction_fits(p: dict, ref: dict, context: list[dict]) -> bool:
+    if p["unit"] != ref["key"][1]:
+        return False
+    direction = p["dir"]
+    same = [c for c in context if c["key"] == ref["key"] and c["rung"]["dir"] == direction]
+    refs = [c["rung"] for c in same] if same else [ref["rung"]]
+    # 参照する直近の同じ方向の節目と比べる。連鎖する副次水準はその直前を基準にする。
+    base = ref["rung"]
+    if base["dir"] != direction:
+        base = refs[-1]
+    n = p["num"]
+    if base["num"] <= 0 or n <= 0:
+        return False
+    ratio = n / base["num"]
+    if ratio < 0.67 or ratio > 1.5:
+        return False
+    return n > base["num"] if direction == "up" else n < base["num"]
+
+
+def _join_level_parts(parts: list[dict]) -> str:
+    s = ""
+    for i, p in enumerate(parts):
+        s += p["text"]
+        sep = p["sep"]
+        if i < len(parts) - 1:
+            s += sep or " "
+        elif sep == "。":
+            s += "。"
+    return s.strip()
+
+
 def parse_levels(lines: list[str], assets: list[dict]):
     items = logical_items(lines)
     # 「前回の答え合わせ」の行は節目のはしごに混ぜず、上に振り返りとして出す
@@ -485,10 +760,11 @@ def parse_levels(lines: list[str], assets: list[dict]):
             text = (text[:wm.start()] + text[wm.end():]).strip()
         # 「日経225: 」のような頭の主語
         head_subject, head_word = _subject(text[:12])
-        clauses = [c.strip() for c in re.split(r"(?<!\d),(?!\d{3})|[、。;；／]|(?<=\d),(?!\d)", text) if c.strip()]
+        records = _level_clauses(text)
         found_any = False
         subj_name, subj_word = head_subject, head_word
-        for cl in clauses:
+        for rec in records:
+            cl = rec["text"]
             pm = PRICE.search(_blank_subjects(cl))
             if not pm:
                 continue
@@ -496,7 +772,11 @@ def parse_levels(lines: list[str], assets: list[dict]):
             digits = re.sub(r"\D", "", num)
             if "," not in num and "." not in num and len(digits) < 3:
                 continue
-            d_m, u_m = DOWN_KW.search(cl), UP_KW.search(cl)
+            direction_text = cl
+            # 括弧内の説明だけで方向を決めないよう、括弧内で句読点があった場合は括弧外を見る
+            if re.search(r"[（(【][^）)】]*[、。;；／][^）)】]*[）)】]", cl):
+                direction_text = _outside_level_brackets(cl)
+            d_m, u_m = DOWN_KW.search(direction_text), UP_KW.search(direction_text)
             if not d_m and not u_m:
                 continue
             if d_m and u_m:
@@ -513,14 +793,175 @@ def parse_levels(lines: list[str], assets: list[dict]):
             rest = cl[pm.end():]
             cond = re.sub(r"^[をがはにで]\s*", "", rest).strip()
             rung = {"dir": direction, "price": shown, "num": float(num.replace(",", "")), "text": cond or cl, "why": why}
+            # 価格の前にある説明も、主語だけの場合を除いて残す
+            before = cl[:pm.start()].strip()
+            rec.update({"rung": rung, "before": before})
             key = (subj_name or subj_word or "", nunit)
             if key not in groups:
                 groups[key] = {"subject": subj_word and subj_name or subj_word or "", "asset": subj_name, "unit": nunit, "rungs": [], "current": None}
                 order.append(key)
             groups[key]["rungs"].append(rung)
+            rec["key"] = key
             found_any = True
-        if not found_any and text.strip():
-            other.append(it.replace("\n", " "))
+        if not found_any:
+            if text.strip():
+                other.append(it.replace("\n", " "))
+            continue
+
+        parsed = [rec for rec in records if "rung" in rec]
+        context = list(parsed)
+        last = None
+        i = 0
+        while i < len(records):
+            rec = records[i]
+            if "rung" in rec:
+                last = rec
+                before = rec.get("before", "")
+                if before and not _redundant_level_prefix(before, rec["key"][0]):
+                    prefix = _level_prefix_description(before, rec["key"][0])
+                    rec["rung"]["lead"] = prefix.removesuffix("の")
+                elif before.startswith("参考"):
+                    qualifier = "参考"
+                    if "先物" in before:
+                        qualifier += "・先物"
+                    rec["rung"]["lead"] = qualifier
+                i += 1
+                continue
+
+            # 主語の後ろにある最初の文も、明示された方向なら後続の同じ資産に結び付ける
+            ref = last or parsed[0]
+            clause = rec["text"]
+            subj_prefix = ""
+            sm = re.match(r"^([^:：]{1,24})[:：]\s*", clause)
+            if sm:
+                sn, _ = _subject(sm.group(1))
+                if sn:
+                    clause = clause[sm.end():]
+                    subj_prefix = sn
+            if not last and subj_prefix and subj_prefix != ref["key"][0]:
+                i += 1
+                continue
+
+            # 読点で続く価格の列や、行末の「と、」「、」をまとめる
+            end = i
+            merged = clause
+            if re.match(r"^(?:その下|その上|さらに下|さらに上|その先|次(?:の目安)?は|さらに|上値は|下値は)", clause):
+                while end + 1 < len(records) and "rung" not in records[end + 1] and records[end]["sep"] in ("、", ","):
+                    nxt = records[end + 1]["text"]
+                    if re.search(r"(?:と|や|および|及び|・)$", merged):
+                        candidate = merged + nxt
+                    elif _secondary_prices(nxt) or _secondary_list_tail(nxt):
+                        candidate = merged + "と" + nxt
+                    else:
+                        break
+                    if not (_secondary_levels(candidate, ref["rung"]["dir"]) or
+                            (_partial_secondary(candidate, ref["rung"]["dir"]))):
+                        break
+                    merged = candidate
+                    end += 1
+
+            secondary = _secondary_levels(merged, ref["rung"]["dir"])
+            if secondary:
+                target = ref["key"]
+                if not last:
+                    wanted = secondary[0]["dir"]
+                    matching = [c for c in parsed if c["key"] == target and c["rung"]["dir"] == wanted]
+                    if matching:
+                        ref = matching[0]
+                ok = all(_direction_fits(p, ref, context) for p in secondary)
+                # 無指定の文頭副次水準は、同じ資産の主語が明確な場合だけ
+                if not last:
+                    asset_hint = subj_prefix or head_subject
+                    if not asset_hint or asset_hint != target[0]:
+                        ok = False
+                existing = groups[target]["rungs"]
+                if any(any(abs(p["num"] - r["num"]) < 1e-9 for r in existing) for p in secondary):
+                    ok = False
+                if len({p["num"] for p in secondary}) != len(secondary):
+                    ok = False
+                if ok:
+                    added = []
+                    for p in secondary:
+                        r = {"dir": p["dir"], "price": p["approx"] + p["price"], "num": p["num"], "text": p["text"], "why": why}
+                        existing.append(r)
+                        added.append(r)
+                    for j in range(i, end + 1):
+                        records[j]["done"] = True
+                    # カンマで分かれた最初の節だけが副次水準でない場合に備える
+                    furthest = max(added, key=lambda r: r["num"]) if added[0]["dir"] == "up" else min(added, key=lambda r: r["num"])
+                    last = {"rung": furthest, "key": target, "secondary": True}
+                    records[end]["secondary_ref"] = last
+                    context.append(last)
+                    i = end + 1
+                    continue
+
+            # 直前の条件文に読点で続く説明は、その節目の説明につなげる
+            if i > 0 and records[i - 1].get("sep") in ("、", ","):
+                prev = records[i - 1]
+                attach = None
+                if "rung" in prev and not prev.get("before_failed"):
+                    attach = prev["rung"]
+                elif prev.get("secondary_ref"):
+                    attach = prev["secondary_ref"]["rung"]
+                elif prev.get("continuation"):
+                    attach = prev["continuation"]
+                if attach is not None:
+                    prev_text = prev["text"]
+                    if re.search(r"(?:と|ば|たら|だら|り|が|ので|で|て|て、|までは|から)$", prev_text) or prev.get("continuation"):
+                        # 別資産の説明を前の節目につなげない
+                        sn, _ = _subject(rec["text"][:16])
+                        if not sn or sn == (prev.get("key") or last or ref)["key"][0]:
+                            attach["text"] += "、" + rec["text"]
+                            rec["done"] = True
+                            rec["continuation"] = attach
+                            rec["continuation_key"] = prev.get("key") or prev.get("continuation_key")
+            i += 1
+
+        # 残りはすべて、同じ資産のカードに文章として残す。
+        # 文の途中や先頭だけを切り取ると読みにくい場合は、元の一文全体を表示する。
+        current_ref = parsed[0]["key"]
+        sentences = []
+        start = 0
+        for idx, rec in enumerate(records):
+            if rec["sep"] in ("。", ";", "；") or idx == len(records) - 1:
+                sentences.append(records[start:idx + 1])
+                start = idx + 1
+        previous_note_target = None
+        for sent in sentences:
+            sentence_refs = [rec["key"] for rec in sent if "rung" in rec]
+            sentence_refs += [rec["secondary_ref"]["key"] for rec in sent if rec.get("secondary_ref")]
+            target = sentence_refs[0] if sentence_refs else current_ref
+            sm = re.match(r"^([^:：]{1,24})[:：]", sent[0]["text"])
+            if sm:
+                sn, _ = _subject(sm.group(1))
+                if sn and (not sentence_refs or sn != target[0]):
+                    matching_keys = [k for k in groups if k[0] == sn and any(c["key"] == k for c in parsed)]
+                    if not sentence_refs or sn != current_ref[0]:
+                        target = matching_keys[0] if matching_keys else ("other" if sn != current_ref[0] else current_ref)
+
+            missing = [j for j, rec in enumerate(sent) if "rung" not in rec and not rec.get("done")]
+            if missing:
+                show = sent
+                first = missing[0]
+                if missing == list(range(first, len(sent))):
+                    show = sent[first:]
+                note = _join_level_parts(show)
+                if target == "other":
+                    other.append(note)
+                else:
+                    notes = groups[target].setdefault("notes", [])
+                    if previous_note_target == target and notes and notes[-1].endswith("。"):
+                        notes[-1] += note
+                    else:
+                        notes.append(note)
+                previous_note_target = target
+            else:
+                previous_note_target = None
+            if sentence_refs:
+                current_ref = sentence_refs[-1]
+            elif target != "other":
+                current_ref = target
+
     # 現在値 (5資産の本文にある数字だけを使う)
     byname = {a["label"]: a for a in assets}
     for key in order:
@@ -533,9 +974,48 @@ def parse_levels(lines: list[str], assets: list[dict]):
     return {"groups": [groups[k] for k in order], "other": other, "review": review}
 
 
+def _secondary_list_tail(text: str) -> bool:
+    return _secondary_levels(text, "up") is not None or _secondary_levels(text, "dn") is not None
+
+
+def _partial_secondary(text: str, inherited: str) -> bool:
+    t = re.sub(r"(?:と|や|および|及び|・)$", "", text).strip()
+    return t != text and _secondary_levels(t, inherited) is not None
+
+
+def _level_prefix_description(before: str, subject: str) -> str:
+    s = before.strip()
+    m = re.match(r"^(?:参考[:：]\s*)?([^:：]{1,30})[:：]\s*", s)
+    if m:
+        sn, _ = _subject(m.group(1))
+        if sn == subject or s.startswith("参考"):
+            s = s[m.end():].strip()
+    for name, pat in SUBJECTS:
+        if name == subject:
+            m = re.match(r"^(?:" + pat + r")(?:(?:先物)?(?:は|が)|\s+)?\s*", s)
+            if m and m.group(0):
+                s = s[m.end():].strip()
+            break
+    return s.strip()
+
+
+def _redundant_level_prefix(before: str, subject: str) -> bool:
+    s = _level_prefix_description(before, subject)
+    return not s or s in ("さらに", "また", "そして")
+
+
 # ---------------------------------------------------------------- 予定
 
 DATE_RE = re.compile(
+    r"^(?:(?P<rel>今夜|今日|明日|明朝|明後日|今朝|あす)|(?:(?P<y>\d{4})[/年-])?(?P<m>\d{1,2})[/月](?P<d>\d{1,2})日?)"
+    r"\s*(?:[（(](?P<dow>[日月火水木金土])(?:曜)?[)）])?\s*"
+    r"(?:[〜～~－–—-]\s*(?:(?:\d{4}[/年-])?(?P<em>\d{1,2})[/月])?(?P<ed>\d{1,2})日?"
+    r"\s*(?:[（(](?P<edow>[日月火水木金土])(?:曜)?[)）])?\s*)?"
+    r"(?:(?P<t1>\d{1,2}:\d{2})(?:\s*[〜~–\-]\s*(?P<t2>\d{1,2}:\d{2}))?|(?P<allday>終日|時刻未定|未定))?\s*[:：\-–—]?\s*(?P<rest>.*)$"
+)
+
+
+DATE_RE_SINGLE = re.compile(
     r"^(?:(?P<rel>今夜|今日|明日|明朝|明後日|今朝|あす)|(?:(?P<y>\d{4})[/年-])?(?P<m>\d{1,2})[/月](?P<d>\d{1,2})日?)"
     r"\s*(?:[（(](?P<dow>[日月火水木金土])(?:曜)?[)）])?\s*"
     r"(?:(?P<t1>\d{1,2}:\d{2})(?:\s*[〜~–\-]\s*(?P<t2>\d{1,2}:\d{2}))?|(?P<allday>終日|時刻未定|未定))?\s*[:：\-–—]?\s*(?P<rest>.*)$"
@@ -555,6 +1035,8 @@ def parse_schedule(lines: list[str]):
         if not txt:
             continue
         m = DATE_RE.match(txt)
+        if m and m.group("ed") and m.group("rel"):
+            m = DATE_RE_SINGLE.match(txt)
         if m:
             date = m.group("rel") or f"{int(m.group('m'))}/{int(m.group('d'))}"
             time = m.group("t1") or ""
@@ -568,7 +1050,11 @@ def parse_schedule(lines: list[str]):
                 if tm:
                     time = tm.group(1) + ("〜" + tm.group(2) if tm.group(2) else "")
                     title = tm.group(3).strip()
-            items.append({"date": date, "dow": m.group("dow") or "", "time": time, "title": title or txt, "raw": it.replace("\n", " ")})
+            entry = {"date": date, "dow": m.group("dow") or "", "time": time, "title": title or txt, "raw": it.replace("\n", " ")}
+            if m.groupdict().get("ed"):
+                entry["endDate"] = (f"{int(m.group('em'))}/" if m.group("em") else "") + str(int(m.group("ed"))) + ("" if m.group("em") else "日")
+                entry["endDow"] = m.group("edow") or ""
+            items.append(entry)
         else:
             items.append({"date": "", "dow": "", "time": "", "title": txt, "raw": it.replace("\n", " ")})
     none = (not items) or (len(items) == 1 and re.search(r"^(?:なし|予定なし|該当なし|特になし)", items[0]["title"]) is not None)
