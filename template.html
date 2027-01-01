@@ -584,6 +584,18 @@ html[data-theme="dark"] .pts li::before { color: #102116; }
 .cmp-chg span { display: inline-block; }
 .cmp-chg { font-weight: 700; white-space: nowrap; }
 .cmp-notes { margin-top: 8px; font-size: 12.5px; color: var(--text-dim); }
+.asset-supplement { margin-top: 8px; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.asset-ref { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-elev); }
+.asset-ref + .asset-ref { margin-top: 6px; }
+.asset-ref-label { color: var(--text-dim); }
+.asset-ref-value { font-variant-numeric: tabular-nums; }
+.asset-ref-change { font-variant-numeric: tabular-nums; }
+.asset-ref-time { flex: 1 1 100%; font-size: 11.5px; color: var(--text-dim); }
+.asset-notes { margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: var(--bg-elev); border: 1px solid var(--line); }
+.asset-supplement > .asset-notes:first-child { margin-top: 0; }
+.asset-notes-h { font-size: 12px; font-weight: 800; color: var(--text-dim); margin-bottom: 2px; }
+.asset-notes ul { margin: 0; padding-left: 1.2em; }
+.asset-notes li + li { margin-top: 4px; }
 .assets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .asset { min-width: 0; padding: 8px 12px 9px; background: var(--bg-elev); border: 1px solid var(--line); border-top: 3px solid var(--line); border-radius: 12px; }
 .asset.first { grid-column: 1 / -1; }
@@ -1260,6 +1272,31 @@ function assetNotes(md) {
   return "<div class=\"article cmp-notes\">" + renderMarkdown(lines.join("\n")) + "</div>";
 }
 
+function renderAssetSupplement(s, withNotes) {
+  const refs = s.assetRefs || [];
+  const notes = withNotes ? (s.assetNotes || []) : [];
+  if (!refs.length && !notes.length) return "";
+  let html = '<div class="asset-supplement">';
+  if (refs.length) {
+    html += '<div class="asset-refs">' + refs.map(function (r) {
+      const vals = r.values || [];
+      return '<div class="asset-ref"><b class="asset-ref-label">' + esc(r.label) + '</b>' +
+        (vals.length ? '<b class="asset-ref-value">' + imd(vals[0]) + '</b>' : '') +
+        vals.slice(1).map(function (v, i) {
+          return '<span class="' + (i === vals.length - 2 && /時点|JST|\d{1,2}:\d{2}/.test(v) && !/^(前日比|週間騰落)/.test(v) ? "asset-ref-time" : "asset-ref-change") + '">' + imd(v) + '</span>';
+        }).join("") + '</div>';
+    }).join("") + '</div>';
+  }
+  if (notes.length) {
+    html += '<div class="asset-notes"><div class="asset-notes-h">注記</div><ul>' +
+      notes.map(function (n) {
+        const text = String(n).replace(/^(?:\*\*)?(?:注記|注)(?:\*\*)?\s*[:：]\s*/, "");
+        return '<li>' + imd(text) + '</li>';
+      }).join("") + '</ul></div>';
+  }
+  return html + '</div>';
+}
+
 function renderNews(n) {
   if (!n || n.none || !n.items.length) {
     return "<p class=\"muted-line\">" + esc((n && n.noneText) || "新規材料なし") + "</p>";
@@ -1387,9 +1424,9 @@ function renderV2(r) {
   if (by.assets) {
     const hasWeek = by.assets.assets.some(function (a) { return a.week; });
     if (hasWeek) {
-      html += v2Block(2, "5資産の現在地と週間騰落", renderAssetCompare(by.assets.assets) + assetNotes(by.assets.md));
+      html += v2Block(2, "5資産の現在地と週間騰落", renderAssetCompare(by.assets.assets) + renderAssetSupplement(by.assets, false) + assetNotes(by.assets.md));
     } else {
-      html += v2Block(2, "5資産の現在地", "<div class=\"assets\">" + by.assets.assets.map(assetCard).join("") + "</div>");
+      html += v2Block(2, "5資産の現在地", "<div class=\"assets\">" + by.assets.assets.map(assetCard).join("") + "</div>" + renderAssetSupplement(by.assets, true));
     }
   }
   if (by.news) html += v2Block(3, "材料の読み方", renderNews(by.news.news));

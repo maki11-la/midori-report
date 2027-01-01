@@ -301,6 +301,39 @@ def parse_assets(lines: list[str], source: str):
     return out, used, items
 
 
+def asset_supplement(lines: list[str]) -> dict:
+    """5資産のカードに入らない参考行と、表の下の注記を原文のまま集める。"""
+    _, used, items = parse_assets(lines, "\n".join(lines))
+    refs = []
+    notes = []
+    header = None
+    for idx, it in enumerate(items):
+        c = _table_cells(it)
+        if c is not None:
+            if is_table_header(c):
+                header = [strip_md(x) for x in c]
+                continue
+            if idx in used:
+                continue
+            label = strip_md(c[0])
+            values = []
+            for j, cell in enumerate(c[1:], 1):
+                cell = strip_md(cell)
+                if not cell:
+                    continue
+                h = header[j] if header and j < len(header) else ""
+                if j > 1 and h and not re.search(r"取得時点|出典|時点", h):
+                    values.append(h + " " + cell)
+                else:
+                    values.append(cell)
+            refs.append({"label": label, "values": values})
+        elif idx not in used:
+            note = re.sub(r"^(?:注記|注)\s*[:：]?\s*$", "", strip_md(it).strip())
+            if note:
+                notes.append(it.replace("\n", " "))
+    return {"refs": refs, "notes": notes}
+
+
 # ---------------------------------------------------------------- 材料
 
 TAG_RE = re.compile(r"[【\[（(]\s*(確定|観測・報道|観測|報道|推測|推定)\s*[】\]）)]")
@@ -731,6 +764,48 @@ def _join_level_parts(parts: list[dict]) -> str:
     return s.strip()
 
 
+def _supplementary_level_sentence(sentence: list[dict]) -> bool:
+    """現在・過去の状況説明や、上下どちらにもなり得る補足は、節目のはしごに入れない。"""
+    text = _join_level_parts(sentence)
+    out = _outside_level_brackets(text).strip().rstrip("。")
+    out = re.sub(r"【.*$", "", out).strip()
+    # 答え合わせの明示的な記号付き記録は従来どおり
+    if "→" in text:
+        return False
+
+    first = _outside_level_brackets(sentence[0]["text"]).strip()
+    # 別市場の終値などを現状として述べる文。最初の価格が節目ではない
+    if re.search(r"(?:取引を終え|取引を終了|で引けた|で終えた|引けた)", first):
+        if re.search(r"(?:下回|上回|割|超え|回復)", first):
+            return True
+
+    # 最初の価格そのものではなく、別の観測値を主語付きで示す文
+    prefix_subj = re.match(
+        r"^(?:(?:日経225|ナスダック100|BTC|ビットコイン|原油|金)\s*[:：]\s*)?"
+        r"(?:CME[^、]*?|夜間(?:の)?先物|先物|現物|SQ値|SQ)(?:は|が)",
+        first,
+    )
+    if prefix_subj:
+        rest = first[prefix_subj.end():]
+        # 「先物で」ではなく、先物自体の値を説明している場合
+        observed = re.search(r"(?:下回って|上回って|割って|超えて).*(?:おり|いる|いた|た$)", rest)
+        both = re.search(r"(?:上回る|上抜ける|回復する|超える)か(?:下回る|割る|下抜ける)", rest)
+        if observed or both:
+            return True
+
+    if re.search(r"(?:上回る|上抜ける|回復する|超える)か(?:下回る|割る|下抜ける)", out):
+        return True
+    if re.search(r"未回復|回復していない|回復できていない", first):
+        # 将来の条件ではなく、現在の状態を述べた文
+        if not re.search(r"たら|れば|なら", first):
+            return True
+
+    # 「48,468ドルを上回った。」などの過去の事実だけを述べる文
+    if re.search(r"(?:上回った|下回った|割った|割り込んだ|回復した|超えた|上抜けた|下抜けた|突破した)$", first):
+        return True
+    return False
+
+
 def parse_levels(lines: list[str], assets: list[dict]):
     items = logical_items(lines)
     # 「前回の答え合わせ」の行は節目のはしごに混ぜず、上に振り返りとして出す
@@ -746,6 +821,7 @@ def parse_levels(lines: list[str], assets: list[dict]):
     groups: dict[tuple, dict] = {}
     order = []
     other = []
+    supplementary_keys = []
     for it in items:
         if _table_cells(it) is not None:
             c = _table_cells(it)
@@ -761,6 +837,14 @@ def parse_levels(lines: list[str], assets: list[dict]):
         # 「日経225: 」のような頭の主語
         head_subject, head_word = _subject(text[:12])
         records = _level_clauses(text)
+        sent_start = 0
+        for idx, rec in enumerate(records):
+            if rec["sep"] in ("。", ";", "；") or idx == len(records) - 1:
+                sentence = records[sent_start:idx + 1]
+                if _supplementary_level_sentence(sentence):
+                    for part in sentence:
+                        part["force_note"] = True
+                sent_start = idx + 1
         found_any = False
         subj_name, subj_word = head_subject, head_word
         for rec in records:
@@ -791,6 +875,12 @@ def parse_levels(lines: list[str], assets: list[dict]):
             shown = ("$" if pre else "") + num + unit
             nunit = "円" if unit == "円" else ("ドル" if (unit in ("ドル", "USD", "$") or pre) else unit)
             rest = cl[pm.end():]
+            # 「59,262〜59,661円」のように単位が範囲の末尾にしかない場合は、その単位を使う
+            if not unit and not pre:
+                range_end = re.match(r"\s*[〜～~]\s*(?:" + NUM + r")\s*(円|ドル|USD|ポイント|pt)", rest)
+                if range_end:
+                    ru = range_end.group(1)
+                    nunit = "ドル" if ru == "USD" else ru
             cond = re.sub(r"^[をがはにで]\s*", "", rest).strip()
             rung = {"dir": direction, "price": shown, "num": float(num.replace(",", "")), "text": cond or cl, "why": why}
             # 価格の前にある説明も、主語だけの場合を除いて残す
@@ -961,6 +1051,64 @@ def parse_levels(lines: list[str], assets: list[dict]):
                 current_ref = sentence_refs[-1]
             elif target != "other":
                 current_ref = target
+
+        # 補足の状況説明だけをはしごから外す。既存の正しい副次水準は変更しない。
+        for sent in sentences:
+            if not sent[0].get("force_note"):
+                continue
+            bad = [rec for rec in sent if "rung" in rec]
+            if not bad:
+                continue
+            full = _join_level_parts(sent)
+            if wm and wm.group(0) not in full:
+                # 抽出した根拠・理由がこの文にあった場合は元の表記を戻す
+                original_parts = _level_clauses(strip_md(it).replace("\n", " "))
+                if len(original_parts) == len(records):
+                    indices = [next(j for j, r in enumerate(records) if r is part) for part in sent]
+                    candidate = _join_level_parts([original_parts[j] for j in indices])
+                    if wm.group(0) in candidate:
+                        full = candidate
+            target = bad[0]["key"]
+            for rec in bad:
+                if rec["key"] not in supplementary_keys:
+                    supplementary_keys.append(rec["key"])
+            for rec in bad:
+                gs = groups[rec["key"]]["rungs"]
+                groups[rec["key"]]["rungs"] = [r for r in gs if r is not rec["rung"]]
+            g = groups[target]
+            notes = g.setdefault("notes", [])
+            fragments = [n for n in notes if full in n]
+            if fragments or any(full in n for n in other):
+                continue
+            replaced = False
+            # 一文の後半だけが既存注記になっている場合は、全文に置き換える
+            for j in range(1, len(sent)):
+                frag = _join_level_parts(sent[j:])
+                if not frag:
+                    continue
+                for ni, n in enumerate(notes):
+                    if n == frag or n.endswith(frag):
+                        notes[ni] = n[:-len(frag)] + full
+                        replaced = True
+                        break
+                if replaced:
+                    break
+            if not replaced:
+                notes.append(full)
+
+    # 補足を外して空になったはしごは、同じ資産の別のはしごへ注記を移す。
+    for key in list(order):
+        g = groups[key]
+        if g["rungs"] or not any(k == key for k in supplementary_keys):
+            continue
+        candidates = [k for k in order if k != key and groups[k]["rungs"] and k[0] == key[0] and (not key[1] or not k[1] or k[1] == key[1])]
+        ns = g.get("notes", [])
+        if candidates:
+            groups[candidates[0]].setdefault("notes", []).extend(ns)
+        else:
+            other.extend(ns)
+        del groups[key]
+        order.remove(key)
 
     # 現在値 (5資産の本文にある数字だけを使う)
     byname = {a["label"]: a for a in assets}
@@ -1161,6 +1309,11 @@ def parse(markdown: str):
             d["lines"] = pts
         elif k == "assets":
             d["assets"] = assets_rows
+            supplementary = asset_supplement(L)
+            if supplementary["refs"]:
+                d["assetRefs"] = supplementary["refs"]
+            if supplementary["notes"]:
+                d["assetNotes"] = supplementary["notes"]
         elif k == "news":
             d["news"] = parse_news(L)
         elif k == "levels":
