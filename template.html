@@ -657,6 +657,19 @@ html[data-theme="dark"] .pts li::before { color: #102116; }
 .lv-review ul { margin: 0; padding-left: 1.2em; }
 .lv-other { margin: 8px 0 0; padding-left: 1.2em; font-size: 14px; }
 .agenda { display: flex; flex-direction: column; gap: 8px; }
+.ag-heading { margin: 10px 0 0; padding: 0 0 5px; border-bottom: 2px solid var(--line); font-size: 15px; line-height: 1.5; font-weight: 800; overflow-wrap: anywhere; }
+.ag-heading:first-child { margin-top: 0; }
+.sc-pairs { display: flex; flex-direction: column; gap: 10px; }
+.sc-pair { border: 1px solid var(--line); border-radius: 12px; padding: 9px; background: var(--bg-elev); min-width: 0; }
+.sc-pair h3 { margin: 0 0 7px; font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.sc-pair-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.sc-side { min-width: 0; padding: 7px 8px; border-radius: 8px; border-top: 3px solid; overflow-wrap: anywhere; }
+.sc-side.up { background: var(--up-bg); border-top-color: var(--up); }
+.sc-side.down { background: var(--down-bg); border-top-color: var(--down); }
+.sc-side-h { font-size: 13px; font-weight: 800; margin-bottom: 3px; }
+.sc-side.up .sc-side-h { color: var(--up); }
+.sc-side.down .sc-side-h { color: var(--down); }
+.sc-side p { margin: 0; font-size: 13.5px; line-height: 1.65; }
 .ag-day { display: flex; gap: 10px; align-items: flex-start; }
 .ag-date { flex: 0 0 auto; width: 64px; min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 12px; background: var(--accent-soft); color: var(--accent); line-height: 1.2; padding: 4px 0; }
 .ag-date b { font-size: 1.02rem; font-variant-numeric: tabular-nums; }
@@ -1345,11 +1358,13 @@ function renderAgenda(sc, md) {
   const days = [];
   sc.items.forEach(function (it) {
     const key = it.date ? it.date + "|" + it.dow + (it.endDate ? "|" + it.endDate + "|" + (it.endDow || "") : "") : "";
+    if (it.heading) { days.push({ key: "", heading: it.title, ev: [] }); return; }
     let day = days.length ? days[days.length - 1] : null;
     if (!day || day.key !== key || !key) { day = { key: key, date: it.date, dow: it.dow, endDate: it.endDate || "", endDow: it.endDow || "", ev: [] }; days.push(day); }
     day.ev.push(it);
   });
   return "<div class=\"agenda\">" + days.map(function (d) {
+    if (d.heading) return "<h3 class=\"ag-heading\">" + esc(d.heading) + "</h3>";
     const chip = d.date && d.endDate
       ? "<span class=\"ag-date ag-range\"><span class=\"ag-part\"><b>" + esc(d.date) + "</b>" + (d.dow ? "<i>" + esc(d.dow) + "</i>" : "") + "</span><span class=\"ag-to\">〜</span><span class=\"ag-part\"><b>" + esc(d.endDate) + "</b>" + (d.endDow ? "<i>" + esc(d.endDow) + "</i>" : "") + "</span></span>"
       : d.date ? "<span class=\"ag-date\"><b>" + esc(d.date) + "</b>" + (d.dow ? "<i>" + esc(d.dow) + "</i>" : "") + "</span>" : "<span class=\"ag-date none\"><b>–</b></span>";
@@ -1384,7 +1399,15 @@ function renderExtra(s) {
   if (s.key === "scenarios") {
     const sc = s.scenarios;
     let inner;
-    if (sc && sc.cards.length) {
+    if (sc && sc.pairs && sc.pairs.length) {
+      inner = (s.title && s.title !== "来週のシナリオ" ? "<p class=\"wk-line\">" + esc(s.title) + "</p>" : "") + "<div class=\"sc-pairs\">" + sc.pairs.map(function (p) {
+        return "<article class=\"sc-pair\"><h3>" + imd(p.title) + "</h3><div class=\"sc-pair-grid\">" +
+          "<div class=\"sc-side up\"><div class=\"sc-side-h\">↑ 上振れ</div><p>" + imd(p.up) + "</p></div>" +
+          "<div class=\"sc-side down\"><div class=\"sc-side-h\">↓ 下振れ</div><p>" + imd(p.down) + "</p></div>" +
+          "</div></article>";
+      }).join("") + "</div>" + (sc.rest && sc.rest.length ? sc.rest.map(function (l) { return "<p class=\"wk-line\">" + imd(l) + "</p>"; }).join("") : "");
+      return secDetails("来週のシナリオ（上振れ／下振れ）", inner, "上振れ・下振れの条件").replace("<details ", "<details open ");
+    } else if (sc && sc.cards.length) {
       inner = "<div class=\"scs\">" + sc.cards.map(function (c) {
         const up = c.kind === "up";
         return "<div class=\"sc " + (up ? "up" : "down") + "\"><div class=\"sc-h\"><span aria-hidden=\"true\">" + (up ? "▲" : "▼") + "</span> " + esc(c.title) + (c.sub ? "<small>" + esc(c.sub) + "</small>" : "") + "</div>" +
@@ -1396,7 +1419,7 @@ function renderExtra(s) {
     return secDetails("来週のシナリオ（上振れ／下振れ）", inner, "上振れ・下振れの条件");
   }
   if (s.key === "long_schedule") {
-    const n = s.schedule && s.schedule.items ? s.schedule.items.length : 0;
+    const n = s.schedule && s.schedule.items ? s.schedule.items.filter(function (it) { return !it.heading; }).length : 0;
     return secDetails("30日以内の重要日程", renderAgenda(s.schedule, s.md), n ? n + "件" : "");
   }
   if (s.key === "flows") {

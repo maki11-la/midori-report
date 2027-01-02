@@ -668,6 +668,21 @@ def _secondary_levels(clause: str, inherited: str):
     if direction not in ("up", "dn"):
         return None
 
+    # 「その下は下値60,290円…と59,787円…」のような重複した方向の語
+    labeled = []
+    for part in _split_top(s, "と|や|および|及び|・|、"):
+        lm = re.match(r"^(下値|上値)(?:の|は)?\s*(?=(?:約)?(?:\$|US\$)?\d)", part)
+        if lm:
+            ld = "dn" if lm.group(1) == "下値" else "up"
+            if ld != direction:
+                return None
+            part = part[lm.end():]
+        labeled.append(part)
+    # 元の区切りを保つため、変更があった場合だけ再結合する
+    original_parts = _split_top(s, "と|や|および|及び|・|、")
+    if labeled != original_parts:
+        s = "と".join(labeled)
+
     parsed = _secondary_prices(s)
     if not parsed:
         return None
@@ -774,6 +789,11 @@ def _supplementary_level_sentence(sentence: list[dict]) -> bool:
         return False
 
     first = _outside_level_brackets(sentence[0]["text"]).strip()
+    # 先物などの観測値を述べたあとに、確認したい点を続ける補足文
+    if re.match(r"^(?:(?:日経225|ナスダック100|BTC|ビットコイン|原油|金)\s*[:：]\s*)?(?:CME[^、]*|夜間(?:の)?先物|先物)(?:は|が)", first):
+        if len(sentence) > 1 and re.search(r"\d.*(?:円|ドル|[\d,])(?:で|だった|でした|となり|となっており)$", first):
+            if not re.search(r"たら|れば|なら", first):
+                return True
     # 別市場の終値などを現状として述べる文。最初の価格が節目ではない
     if re.search(r"(?:取引を終え|取引を終了|で引けた|で終えた|引けた)", first):
         if re.search(r"(?:下回|上回|割|超え|回復)", first):
@@ -1052,6 +1072,23 @@ def parse_levels(lines: list[str], assets: list[dict]):
             elif target != "other":
                 current_ref = target
 
+        # 既存の節目と同じ価格について、確認事項だけを述べた重複節は全文を注記にする。
+        for sent in sentences:
+            textual = _join_level_parts(sent)
+            if "→" in textual:
+                continue
+            for rec in sent:
+                r = rec.get("rung")
+                if not r or not r.get("lead"):
+                    continue
+                if not re.search(r"(?:できるか|られるか|かどうか)", r["text"]):
+                    continue
+                others = [q for q in groups[rec["key"]]["rungs"] if q is not r and q["num"] == r["num"] and q["dir"] == r["dir"]]
+                if others:
+                    for part in sent:
+                        part["force_note"] = True
+                    break
+
         # 補足の状況説明だけをはしごから外す。既存の正しい副次水準は変更しない。
         for sent in sentences:
             if not sent[0].get("force_note"):
@@ -1170,10 +1207,70 @@ DATE_RE_SINGLE = re.compile(
 )
 
 
+_SCHEDULE_NEXT_DATE = re.compile(
+    r"\s*(?:/|／)\s*(?=(?:\d{4}[/年-])?\d{1,2}[/月]\d{1,2}日?\s*[（(][日月火水木金土](?:曜)?[)）])"
+)
+
+
+def _schedule_items(lines: list[str]) -> list[str]:
+    out = []
+    for it in logical_items(lines):
+        if _table_cells(it) is not None:
+            out.append(it)
+            continue
+        # 小見出しの下にある入れ子の予定は、それぞれ独立した予定として扱う
+        pieces = it.split("\n")
+        if len(pieces) > 1 and _schedule_heading(pieces[0]):
+            out.append(pieces[0])
+            pieces = pieces[1:]
+            chunks = pieces
+        else:
+            chunks = [it]
+        for chunk in chunks:
+            plain = strip_md(chunk)
+            if not DATE_RE.match(plain):
+                out.append(chunk)
+                continue
+            start = 0
+            depth = 0
+            cuts = []
+            matches = {m.start() + len(m.group(0)) - len(m.group(0).lstrip()): m for m in _SCHEDULE_NEXT_DATE.finditer(chunk)}
+            for i, ch in enumerate(chunk):
+                if ch in "（(【[「『":
+                    depth += 1
+                elif ch in "）)】]」』":
+                    depth = max(0, depth - 1)
+                elif depth == 0 and i in matches and ch in "/／":
+                    cuts.append(matches[i])
+            for m in cuts:
+                left = chunk[start:m.start()].strip()
+                if left:
+                    out.append(left)
+                start = m.end()
+            if chunk[start:].strip():
+                out.append(chunk[start:].strip() if cuts else chunk)
+    return out
+
+
+def _schedule_heading(it: str) -> str:
+    t = it.strip()
+    m = re.fullmatch(r"(?:\*\*(.+?)\*\*|#{1,6}\s+(.+?))\s*[:：]?", t)
+    if not m:
+        return ""
+    title = (m.group(1) or m.group(2) or "").strip().rstrip(":：").strip()
+    if not title or DATE_RE.match(title):
+        return ""
+    return strip_md(title)
+
+
 def parse_schedule(lines: list[str]):
     body = "\n".join(lines)
     items = []
-    for it in logical_items(lines):
+    for it in _schedule_items(lines):
+        heading = _schedule_heading(it) if _table_cells(it) is None else ""
+        if heading:
+            items.append({"date": "", "dow": "", "time": "", "title": heading, "raw": it, "heading": True})
+            continue
         c = _table_cells(it)
         if c is not None:
             if is_table_header(c):
@@ -1215,7 +1312,38 @@ UP_SC = re.compile(r"^(?:\**)(?:上振れ(?:シナリオ)?|強気シナリオ|�
 DN_SC = re.compile(r"^(?:\**)(?:下振れ(?:シナリオ)?|弱気シナリオ|ダウンサイド)")
 
 
+def _scenario_pair(plain: str):
+    m = re.match(r"^(.*?)[:：]\s*↑\s*(.+?)\s*[/／]\s*↓\s*(.+)$", plain)
+    if m and m.group(1).strip():
+        return {"title": m.group(1).strip(), "up": m.group(2).strip(), "down": m.group(3).strip()}
+    m = re.match(r"^(?:→\s*)?上振れ(?:なら|の場合|時)?\s*[:：]?\s*(.+?)\s*[/／]\s*下振れ(?:なら|の場合|時)?\s*[:：]?\s*(.+)$", plain)
+    if m and plain.lstrip().startswith("→"):
+        return {"title": "まとめ", "up": m.group(1).strip(), "down": m.group(2).strip()}
+    return None
+
+
 def parse_scenarios(lines: list[str]):
+    pairs = []
+    pair_rest = []
+    paired_lines = set()
+    for idx, ln in enumerate(lines):
+        if not ln.strip():
+            continue
+        plain = strip_md(_unbullet(ln.strip()))
+        pair = _scenario_pair(plain)
+        if pair:
+            pairs.append(pair)
+            paired_lines.add(idx)
+        else:
+            pair_rest.append(strip_md(ln))
+    if pairs:
+        cards = []
+        for pair in pairs:
+            for kind, label in (("up", "上振れ"), ("down", "下振れ")):
+                cards.append({"kind": kind, "title": label, "sub": pair["title"], "lines": [pair[kind]]})
+        # 混在する旧形式の行も取り込めるよう、残りがあれば別途保持する
+        return {"cards": cards, "rest": pair_rest, "pairs": pairs}
+
     cards = []
     cur = None
     rest = []
